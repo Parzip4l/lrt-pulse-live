@@ -106,19 +106,23 @@ test('repeated upstream unauthorized responses stop after one retry', async (t) 
   assert.equal(calls, 4);
 });
 
-test('total mode asks upstream for one row and returns only the total', async (t) => {
+test('total mode sums one-row per-day upstream totals for multi-day ranges', async (t) => {
   const bodies = [];
   const request = await setup(t, async (url, options) => {
     if (url.endsWith('/login/doLogin')) return json({ code: 0, data: { token: 'token' } });
-    bodies.push(JSON.parse(options.body));
-    return json({ sts: 'S', data: { total: '254321', rows: [{ station_code_var: 'PEG', gate_out_on_dtm: 'x', card_type_var: 'y' }] } });
+    const body = JSON.parse(options.body);
+    bodies.push(body);
+    return json({ sts: 'S', data: { total: '1000', rows: [{ station_code_var: 'PEG', gate_out_on_dtm: 'x', card_type_var: 'y' }] } });
   });
   const response = await request('/api/traffic-data?start_date=2026-10-01&end_date=2026-10-31&mode=total');
   assert.equal(response.status, 200);
-  assert.deepEqual((await response.json()).data, { rows: [], total: 254321 });
-  assert.equal(bodies[0].rows, '1');
-  assert.equal(bodies[0].start_date, '2026-10-01');
-  assert.equal(bodies[0].end_date, '2026-10-31');
+  assert.deepEqual((await response.json()).data, { rows: [], total: 31_000 });
+  assert.equal(bodies.length, 31);
+  assert.ok(bodies.every((b) => b.rows === '1' && b.start_date === b.end_date));
+
+  const single = await request('/api/traffic-data?start_date=2026-11-20&end_date=2026-11-20&mode=total');
+  assert.deepEqual((await single.json()).data, { rows: [], total: 1000 });
+  assert.equal(bodies.length, 32);
 });
 
 test('daily mode returns per-day totals from one-row requests per date', async (t) => {
@@ -158,9 +162,10 @@ test('identical requests are served from cache until the TTL expires', async (t)
   assert.equal(calls, 2);
   const past = '/api/traffic-data?start_date=2026-10-01&end_date=2026-10-31&mode=total';
   await request(past);
+  assert.equal(calls, 33, 'one upstream call per past day');
   clock += 6 * 3_600_000;
   await request(past);
-  assert.equal(calls, 3, 'past ranges are cached for hours');
+  assert.equal(calls, 33, 'past days are cached for hours');
 });
 
 test('failed upstream calls are not cached and logs never contain secrets', async (t) => {
@@ -176,7 +181,8 @@ test('failed upstream calls are not cached and logs never contain secrets', asyn
   fail = false;
   assert.equal((await request(path)).status, 200);
   assert.ok(lines.some((l) => l.includes('TimeoutError')));
-  assert.ok(lines.some((l) => l.includes('2026-10-01..2026-10-31') && l.includes(' 200 ')));
+  assert.ok(lines.some((l) => l.includes('2026-10-01..2026-10-01') && l.includes(' 200 ')));
+  assert.ok(lines.some((l) => l.includes('request /api/traffic-data failed TimeoutError')));
   for (const secret of [env.LRT_API_BASE_URL, env.LRT_API_PASSWORD, env.LRT_API_USERNAME, env.LRT_API_RQID, 'secret-token']) {
     assert.ok(!lines.join('\n').includes(secret), `log leaked ${secret}`);
   }

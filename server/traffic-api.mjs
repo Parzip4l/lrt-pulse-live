@@ -151,6 +151,17 @@ export function createTrafficHandler({ env = process.env, fetchImpl = fetch, log
     return { days, total: days.reduce((sum, d) => sum + d.total, 0) };
   };
 
+  /**
+   * Total rentang panjang = jumlah total per hari. Query upstream 1 bulan penuh terlalu lambat
+   * (melewati timeout) walau hanya meminta 1 baris; query per hari cepat dan hari yang sudah
+   * lewat diambil dari cache.
+   */
+  const loadTotal = async (start, end, status) => {
+    if (start === end) return loadRange(start, end, status, 'total');
+    const { total } = await loadDaily(start, end, status);
+    return { rows: [], total };
+  };
+
   return async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Content-Type', 'application/json');
@@ -175,11 +186,14 @@ export function createTrafficHandler({ env = process.env, fetchImpl = fetch, log
       if (!['LRT_API_BASE_URL', 'LRT_API_RQID', 'LRT_API_USERNAME', 'LRT_API_PASSWORD'].every((key) => env[key])) {
         return reply(503, { message: 'Konfigurasi layanan penumpang belum lengkap di server.' });
       }
-      const data = mode === 'daily' ? await loadDaily(start, end, status) : await loadRange(start, end, status, mode);
+      const data = mode === 'daily' ? await loadDaily(start, end, status)
+        : mode === 'total' ? await loadTotal(start, end, status)
+          : await loadRange(start, end, status, 'rows');
       return reply(200, { code: 0, sts: 'S', data });
     } catch (error) {
       // Never relay upstream bodies, tokens, credentials, or connection details to browsers/logs.
       const timeout = ['TimeoutError', 'AbortError'].includes(error.name);
+      log(`[passenger-api] request ${req.url?.split('?')[0]} failed ${error.name}${error.status ? ` ${error.status}` : ''}`);
       return reply(timeout ? 504 : 502, {
         message: timeout ? 'Layanan penumpang tidak merespons tepat waktu.' : 'Tidak dapat mengambil data penumpang dari layanan API.',
       });
