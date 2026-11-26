@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { requestTrafficData, type TrafficRow } from '@/lib/traffic';
+import { requestTrafficData, requestTrafficTotal, type TrafficRow } from '@/lib/traffic';
 import { DAY_MS, HOUR_MS, formatDate } from '@/lib/date';
 import { deriveStatus } from '@/lib/dataStatus';
 import { readCache, writeCache } from '@/lib/storage';
@@ -110,18 +110,18 @@ export const useTrafficData = ({ range, refreshInterval }: { range: TrafficRange
                 const start = formatDate(startDate);
                 const end = formatDate(endDate);
                 const yesterday = formatDate(new Date(Date.now() - DAY_MS));
-                const [main, yesterdayData] = await Promise.all([
-                    requestTrafficData(start, end),
-                    range === 'today' ? requestTrafficData(yesterday, yesterday) : Promise.resolve(null),
-                ]);
-                if (!isMounted) return;
                 const timestamp = Date.now();
 
                 if (range === 'today') {
+                    const [main, yesterdayData] = await Promise.all([
+                        requestTrafficData(start, end),
+                        requestTrafficData(yesterday, yesterday),
+                    ]);
+                    if (!isMounted) return;
                     const rows = main.rows || [];
                     // Bandingkan dengan kemarin sampai jam yang sama, bukan kemarin sehari penuh.
                     const sameTimeYesterday = new Date(timestamp - DAY_MS);
-                    const yAll = yesterdayData?.rows || [];
+                    const yAll = yesterdayData.rows || [];
                     const yRows = yAll.filter(r => new Date(r.gate_out_on_dtm) <= sameTimeYesterday);
                     const summary = countByStation(rows);
                     const ySummary = countByStation(yRows);
@@ -131,8 +131,8 @@ export const useTrafficData = ({ range, refreshInterval }: { range: TrafficRange
                     const snapshot: TodaySnapshot = {
                         stationSummary: summary,
                         totalTransactions: main.total,
-                        percentageChange: yesterdayData ? percentChange(main.total, yRows.length) : null,
-                        yesterdayTotal: yesterdayData?.total ?? 0,
+                        percentageChange: percentChange(main.total, yRows.length),
+                        yesterdayTotal: yesterdayData.total,
                         yesterdayUntilNow: yRows.length,
                         hourlyToday: countByHour(rows),
                         hourlyYesterday: countByHour(yAll),
@@ -141,8 +141,11 @@ export const useTrafficData = ({ range, refreshInterval }: { range: TrafficRange
                     setTotal(snapshot.totalTransactions);
                     writeCache(todayKey(new Date()), { data: snapshot, timestamp });
                 } else {
-                    setTotal(main.total);
-                    writeCache(monthKey(startDate), { total: main.total, timestamp });
+                    // Bulan hanya butuh total: tidak menarik ratusan ribu baris transaksi.
+                    const monthTotal = await requestTrafficTotal(start, end);
+                    if (!isMounted) return;
+                    setTotal(monthTotal);
+                    writeCache(monthKey(startDate), { total: monthTotal, timestamp });
                 }
 
                 setLastUpdated(timestamp);

@@ -12,8 +12,8 @@ const env = {
 const query = '/api/traffic-data?start_date=2026-11-19&end_date=2026-11-19';
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status });
 
-async function setup(t, fetchImpl, config = env) {
-  const server = createTrafficServer({ env: config, fetchImpl });
+async function setup(t, fetchImpl, config = env, extra = {}) {
+  const server = createTrafficServer({ env: config, fetchImpl, log: () => {}, ...extra });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); }));
@@ -104,4 +104,88 @@ test('repeated upstream unauthorized responses stop after one retry', async (t) 
   });
   assert.equal((await request()).status, 502);
   assert.equal(calls, 4);
+});
+
+test('total mode asks upstream for one row and returns only the total', async (t) => {
+  const bodies = [];
+  const request = await setup(t, async (url, options) => {
+    if (url.endsWith('/login/doLogin')) return json({ code: 0, data: { token: 'token' } });
+    bodies.push(JSON.parse(options.body));
+    return json({ sts: 'S', data: { total: '254321', rows: [{ station_code_var: 'PEG', gate_out_on_dtm: 'x', card_type_var: 'y' }] } });
+  });
+  const response = await request('/api/traffic-data?start_date=2026-10-01&end_date=2026-10-31&mode=total');
+  assert.equal(response.status, 200);
+  assert.deepEqual((await response.json()).data, { rows: [], total: 254321 });
+  assert.equal(bodies[0].rows, '1');
+  assert.equal(bodies[0].start_date, '2026-10-01');
+  assert.equal(bodies[0].end_date, '2026-10-31');
+});
+
+test('daily mode returns per-day totals from one-row requests per date', async (t) => {
+  const bodies = [];
+  const request = await setup(t, async (url, options) => {
+    if (url.endsWith('/login/doLogin')) return json({ code: 0, data: { token: 'token' } });
+    const body = JSON.parse(options.body);
+    bodies.push(body);
+    return json({ sts: 'S', data: { total: String(Number(body.start_date.slice(-2)) * 100), rows: [] } });
+  });
+  const response = await request('/api/traffic-data?start_date=2026-11-10&end_date=2026-11-12&mode=daily');
+  assert.equal(response.status, 200);
+  assert.deepEqual((await response.json()).data, {
+    days: [{ date: '2026-11-10', total: 1000 }, { date: '2026-11-11', total: 1100 }, { date: '2026-11-12', total: 1200 }],
+    total: 3300,
+  });
+  assert.equal(bodies.length, 3);
+  assert.ok(bodies.every((b) => b.rows === '1' && b.start_date === b.end_date));
+});
+
+test('identical requests are served from cache until the TTL expires', async (t) => {
+  let clock = Date.parse('2026-11-26T05:00:00Z'); // 12.00 WIB
+  let calls = 0;
+  const request = await setup(t, async (url) => {
+    if (url.endsWith('/login/doLogin')) return json({ code: 0, data: { token: 'token' } });
+    calls++;
+    return json({ sts: 'S', data: { total: '5', rows: [] } });
+  }, env, { now: () => clock });
+  const today = '/api/traffic-data?start_date=2026-11-26&end_date=2026-11-26&mode=total';
+  await Promise.all([request(today), request(today), request(today)]);
+  assert.equal(calls, 1, 'concurrent identical requests share one upstream call');
+  clock += 30_000;
+  await request(today);
+  assert.equal(calls, 1, 'today total is cached for 60 seconds');
+  clock += 31_000;
+  await request(today);
+  assert.equal(calls, 2);
+  const past = '/api/traffic-data?start_date=2026-10-01&end_date=2026-10-31&mode=total';
+  await request(past);
+  clock += 6 * 3_600_000;
+  await request(past);
+  assert.equal(calls, 3, 'past ranges are cached for hours');
+});
+
+test('failed upstream calls are not cached and logs never contain secrets', async (t) => {
+  const lines = [];
+  let fail = true;
+  const request = await setup(t, async (url) => {
+    if (url.endsWith('/login/doLogin')) return json({ code: 0, data: { token: 'secret-token' } });
+    if (fail) throw new DOMException(`${env.LRT_API_BASE_URL} ${env.LRT_API_PASSWORD}`, 'TimeoutError');
+    return json({ sts: 'S', data: { total: '7', rows: [] } });
+  }, env, { log: (line) => lines.push(line) });
+  const path = '/api/traffic-data?start_date=2026-10-01&end_date=2026-10-31&mode=total';
+  assert.equal((await request(path)).status, 504);
+  fail = false;
+  assert.equal((await request(path)).status, 200);
+  assert.ok(lines.some((l) => l.includes('TimeoutError')));
+  assert.ok(lines.some((l) => l.includes('2026-10-01..2026-10-31') && l.includes(' 200 ')));
+  for (const secret of [env.LRT_API_BASE_URL, env.LRT_API_PASSWORD, env.LRT_API_USERNAME, env.LRT_API_RQID, 'secret-token']) {
+    assert.ok(!lines.join('\n').includes(secret), `log leaked ${secret}`);
+  }
+});
+
+test('mode and per-mode range limits are validated', async (t) => {
+  let calls = 0;
+  const request = await setup(t, async () => { calls++; throw new Error('Must not fetch'); });
+  assert.equal((await request(`${query}&mode=bogus`)).status, 400);
+  assert.equal((await request('/api/traffic-data?start_date=2026-10-01&end_date=2026-11-15&mode=daily')).status, 400);
+  assert.equal(calls, 0);
 });

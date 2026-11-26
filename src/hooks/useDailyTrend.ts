@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { requestTrafficData } from '@/lib/traffic';
+import { requestDailyTotals } from '@/lib/traffic';
 import { HOUR_MS, formatDate } from '@/lib/date';
 import { deriveStatus } from '@/lib/dataStatus';
 import { readCache, writeCache } from '@/lib/storage';
@@ -16,10 +16,7 @@ const addDays = (base: Date, days: number) => {
     return d;
 };
 
-/**
- * Total penumpang harian 14 hari terakhir (tanpa hari ini). Diambil dalam dua request
- * 7 hari agar tetap di bawah batas 100.000 baris per request upstream.
- */
+/** Total penumpang harian 14 hari terakhir (tanpa hari ini). */
 export const useDailyTrend = (refreshMs = 15 * 60_000) => {
     const dayKey = useLocalDayKey();
     const [days, setDays] = useState<DayValue[]>([]);
@@ -41,17 +38,11 @@ export const useDailyTrend = (refreshMs = 15 * 60_000) => {
                 return;
             }
             try {
-                const chunks: [Date, Date][] = [
-                    [addDays(today, -HISTORY_DAYS), addDays(today, -HISTORY_DAYS / 2 - 1)],
-                    [addDays(today, -HISTORY_DAYS / 2), addDays(today, -1)],
-                ];
-                const results = await Promise.all(chunks.map(([s, e]) => requestTrafficData(formatDate(s), formatDate(e))));
+                // Server menghitung total per hari (mode daily), tanpa mengirim baris transaksi.
+                const result = await requestDailyTotals(formatDate(addDays(today, -HISTORY_DAYS)), formatDate(addDays(today, -1)));
                 if (!isMounted) return;
                 const counts: Record<string, number> = {};
-                results.forEach(r => r.rows.forEach(row => {
-                    const key = row.gate_out_on_dtm.substring(0, 10);
-                    counts[key] = (counts[key] ?? 0) + 1;
-                }));
+                result.days.forEach(d => { counts[d.date] = d.total; });
                 const series: DayValue[] = Array.from({ length: HISTORY_DAYS }, (_, i) => {
                     const date = addDays(today, -HISTORY_DAYS + i);
                     return { date, value: counts[formatDate(date)] ?? 0 };
