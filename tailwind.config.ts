@@ -14,6 +14,26 @@ export default {
     },
     extend: {
       colors: {
+        // Token dashboard operasional (nilai di src/index.css, .dash / .dash.dark)
+        d: {
+          bg: "var(--d-bg)",
+          card: "var(--d-card)",
+          text: "var(--d-text)",
+          muted: "var(--d-muted)",
+          faint: "var(--d-faint)",
+          line: "var(--d-line)",
+          track: "var(--d-track)",
+          ink: "var(--d-ink)",
+          red: "var(--d-red)",
+          "red-soft": "var(--d-red-soft)",
+          "red-tint": "var(--d-red-tint)",
+          gold: "var(--d-gold)",
+          "gold-soft": "var(--d-gold-soft)",
+          green: "var(--d-green)",
+          "green-soft": "var(--d-green-soft)",
+          amber: "var(--d-amber)",
+          "amber-soft": "var(--d-amber-soft)",
+        },
         border: "hsl(var(--border))",
         input: "hsl(var(--input))",
         ring: "hsl(var(--ring))",

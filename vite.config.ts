@@ -20,7 +20,9 @@ function passengerApi(env: Record<string, string | undefined>): Plugin {
 // https://vitejs.dev/config/
 export default defineConfig(({ mode }) => ({
   server: {
-    host: "::",
+    // Default hanya localhost: dev server memakai kredensial asli dari .env.
+    // Set DEV_HOST=:: untuk sengaja membuka akses dari jaringan lokal.
+    host: process.env.DEV_HOST || "localhost",
     port: 8080,
   },
   plugins: [react(), mode === "development" && componentTagger(), passengerApi({

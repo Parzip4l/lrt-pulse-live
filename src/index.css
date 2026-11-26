@@ -145,3 +145,47 @@ All colors MUST be HSL.
     box-shadow: 0 12px 40px 0 hsla(220, 20%, 50%, 0.12);
   }
 }
+
+/* ---- Dashboard operasional: token warna (light/dark) ---- */
+.dash {
+  --d-bg: #efefef;
+  --d-card: #ffffff;
+  --d-text: #1d1d1f;
+  --d-muted: #6b6b6b;
+  --d-faint: #9b9b9b;
+  --d-line: #e7e7e7;
+  --d-track: #efefef;
+  --d-ink: #4b4b4b;
+  --d-red: #e1262d;
+  --d-red-soft: #fce6e7;
+  --d-red-tint: #f2c2c5;
+  --d-gold: #b8782f;
+  --d-gold-soft: #f6eee3;
+  --d-green: #1f9d63;
+  --d-green-soft: #ddf3e8;
+  --d-amber: #b7791f;
+  --d-amber-soft: #fdf3dc;
+  font-family: 'Plus Jakarta Sans', ui-sans-serif, system-ui, sans-serif;
+  font-feature-settings: "tnum";
+}
+.dash.dark {
+  --d-bg: #0e1013;
+  --d-card: #181b20;
+  --d-text: #f2f2f3;
+  --d-muted: #a3a7ad;
+  --d-faint: #6f747b;
+  --d-line: #2a2e35;
+  --d-track: #24282e;
+  --d-ink: #b9bdc3;
+  --d-red: #ef4a50;
+  --d-red-soft: #3a1c1f;
+  --d-red-tint: #5a262a;
+  --d-gold: #d69a52;
+  --d-gold-soft: #33281b;
+  --d-green: #3dbb82;
+  --d-green-soft: #16302a;
+  --d-amber: #e0a73f;
+  --d-amber-soft: #352a14;
+}
+@keyframes dash-fade-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+.animate-fade-in { animation: dash-fade-in 0.4s ease-out; }
