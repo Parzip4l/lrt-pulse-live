@@ -35,7 +35,7 @@ The dashboard is designed to consume three main API endpoints:
 ### 2. Station Traffic Status
 - **Endpoint**: `/api/traffic-data?start_date={start}&end_date={end}`
 - **Method**: `GET`
-- **Polling**: Today's data refreshes every 15 seconds; historical totals also use browser caches
+- **Polling**: Ticket/passenger data refreshes every 10 minutes; historical totals also use browser caches
 - **Component**: `Index.tsx`, `StationTrafficStatus.tsx`
 - **Data**: Gate-out total, station, card type, timestamp
 - **Authentication**: Server-side LRT login; upstream credentials and tokens never go to the browser
@@ -145,6 +145,24 @@ credentials as part of this deployment and put the replacement values in `.env`.
 
 Run the server isolation/error-handling tests with `npm run test:server`.
 
+### Passenger API request limits
+
+Ticket hooks poll every 10 minutes, and fresh browser snapshots are reused on reload.
+The backend shares a 10-minute cache across screens for each date range, status, and mode.
+Concurrent identical requests share one upstream request. Past days retain their longer
+12-hour backend cache. Monthly/trend queries still require one small request per uncached
+day on a cold start; they reuse those daily totals afterwards.
+
+A valid login token is reused until rejected. Login attempts are limited to one per
+10 minutes, including failures; refreshing a browser or requesting a different date
+does not bypass this limit. Failed transaction requests are also held for 10 minutes
+before retrying, and daily batch scheduling stops after an error. If a newly issued
+token is immediately rejected, login waits for the next allowed attempt.
+
+These caches and limits are in memory per backend process and reset on container restart.
+Multiple container replicas each maintain their own cache. Other sources (train positions,
+sensors, surveys, and performance) have separate refresh schedules.
+
 ## Customization
 
 ### Changing Colors
@@ -155,7 +173,8 @@ Edit design tokens in `src/index.css`:
 ```
 
 ### Adjusting Polling Intervals
-Modify `setInterval` duration in components (default: 10000ms)
+Ticket hooks use `TRAFFIC_REFRESH_MS` in `src/lib/traffic.ts` (default: 10 minutes).
+The corresponding backend cache/retry interval is `REFRESH_MS` in `server/traffic-api.mjs`.
 
 ### Adding New Stations
 Update the `STATIONS` array in `TrainRouteVisualization.tsx`

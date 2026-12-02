@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { requestDailyTotals } from '@/lib/traffic';
+import { TRAFFIC_REFRESH_MS, requestDailyTotals } from '@/lib/traffic';
 import { HOUR_MS, formatDate } from '@/lib/date';
 import { deriveStatus } from '@/lib/dataStatus';
 import { readCache, writeCache } from '@/lib/storage';
@@ -17,7 +17,7 @@ const addDays = (base: Date, days: number) => {
 };
 
 /** Total penumpang harian 14 hari terakhir (tanpa hari ini). */
-export const useDailyTrend = (refreshMs = 15 * 60_000) => {
+export const useDailyTrend = (refreshMs = TRAFFIC_REFRESH_MS) => {
     const dayKey = useLocalDayKey();
     const [days, setDays] = useState<DayValue[]>([]);
     const [isLoading, setIsLoading] = useState(true);

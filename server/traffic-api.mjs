@@ -11,6 +11,7 @@ const DAY_MS = 86_400_000;
 const MAX_RANGE_DAYS = { rows: 62, total: 62, daily: 31 };
 const DAILY_CONCURRENCY = 4;
 const CACHE_MAX_ENTRIES = 500;
+const REFRESH_MS = 10 * 60_000;
 
 const validDate = (value) => /^\d{4}-\d{2}-\d{2}$/.test(value ?? '') &&
   !Number.isNaN(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
@@ -27,10 +28,16 @@ const eachDate = (start, end) => {
 async function mapLimit(items, limit, fn) {
   const results = new Array(items.length);
   let next = 0;
+  let failed = false;
   const worker = async () => {
-    while (next < items.length) {
+    while (!failed && next < items.length) {
       const i = next++;
-      results[i] = await fn(items[i]);
+      try {
+        results[i] = await fn(items[i]);
+      } catch (error) {
+        failed = true;
+        throw error;
+      }
     }
   };
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
@@ -40,25 +47,38 @@ async function mapLimit(items, limit, fn) {
 export function createTrafficHandler({ env = process.env, fetchImpl = fetch, log = console.log, now = Date.now } = {}) {
   let token;
   let pendingLogin;
+  let nextLoginAt = 0;
+  let lastLoginError;
   // Cache hasil per (rentang, status, mode) + dedupe request yang sedang berjalan.
   // Banyak layar dashboard yang polling bersamaan cukup memicu satu request upstream.
   const cache = new Map();
   const inFlight = new Map();
 
-  const ttlFor = (end, mode) => {
+  const ttlFor = (end) => {
     if (end < todayWib(now())) return 12 * 3_600_000; // hari yang sudah lewat tidak berubah
-    return mode === 'rows' ? 10_000 : 60_000;
+    return REFRESH_MS;
+  };
+
+  const remember = (key, entry) => {
+    cache.delete(key);
+    cache.set(key, { ...entry, at: now() });
+    if (cache.size > CACHE_MAX_ENTRIES) cache.delete(cache.keys().next().value);
   };
 
   const cached = async (key, ttl, load) => {
     const hit = cache.get(key);
-    if (hit && now() - hit.at < ttl) return hit.value;
+    if (hit && now() - hit.at < (hit.error ? REFRESH_MS : ttl)) {
+      if (hit.error) throw hit.error;
+      return hit.value;
+    }
     if (inFlight.has(key)) return inFlight.get(key);
     const promise = load().then((value) => {
-      cache.delete(key);
-      cache.set(key, { value, at: now() });
-      if (cache.size > CACHE_MAX_ENTRIES) cache.delete(cache.keys().next().value);
+      remember(key, { value });
       return value;
+    }).catch((error) => {
+      // Cache kegagalan juga: reload/polling tidak mengulang request upstream selama 10 menit.
+      remember(key, { error });
+      throw error;
     }).finally(() => inFlight.delete(key));
     inFlight.set(key, promise);
     return promise;
@@ -92,7 +112,12 @@ export function createTrafficHandler({ env = process.env, fetchImpl = fetch, log
 
   const login = async () => {
     if (token) return token;
+    if (pendingLogin) return pendingLogin;
+    // Maksimal satu percobaan login per 10 menit per proses, termasuk saat token ditolak.
+    if (now() < nextLoginAt) throw lastLoginError || new ApiError(503, 'Login menunggu jadwal percobaan berikutnya.');
     if (!pendingLogin) {
+      nextLoginAt = now() + REFRESH_MS;
+      lastLoginError = undefined;
       pendingLogin = (async () => {
         const result = await post('/login/doLogin', {
           rqid: env.LRT_API_RQID, username: env.LRT_API_USERNAME,
@@ -104,7 +129,10 @@ export function createTrafficHandler({ env = process.env, fetchImpl = fetch, log
         }
         token = value;
         return token;
-      })().finally(() => { pendingLogin = undefined; });
+      })().catch((error) => {
+        lastLoginError = error;
+        throw error;
+      }).finally(() => { pendingLogin = undefined; });
     }
     return pendingLogin;
   };
@@ -141,7 +169,7 @@ export function createTrafficHandler({ env = process.env, fetchImpl = fetch, log
   };
 
   const loadRange = (start, end, status, mode) =>
-    cached(`${mode}|${status}|${start}|${end}`, ttlFor(end, mode), () => traffic(start, end, status, mode === 'rows'));
+    cached(`${mode}|${status}|${start}|${end}`, ttlFor(end), () => traffic(start, end, status, mode === 'rows'));
 
   const loadDaily = async (start, end, status) => {
     const days = await mapLimit(eachDate(start, end), DAILY_CONCURRENCY, async (date) => {

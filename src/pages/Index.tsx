@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { cn } from '@/lib/utils';
 import { DAY_MS } from '@/lib/date';
+import { TRAFFIC_REFRESH_MS } from '@/lib/traffic';
 import { hasData, type DataStatus } from '@/lib/dataStatus';
 import { fmtNumber, fmtPercent, fmtSignedPercent } from '@/lib/format';
 import { backtestAccuracy, forecastDays, projectEndOfDay, projectHourly, seasonalEstimate } from '@/lib/forecast';
@@ -19,7 +20,6 @@ import { HourlyChart } from '@/components/dashboard/HourlyChart';
 import { TrendForecastChart } from '@/components/dashboard/TrendForecastChart';
 import { QuarterlyAchievement, SatisfactionIndexChart } from '@/components/dashboard/SatisfactionCharts';
 
-const REFRESH_MS = 15_000;
 const THEME_KEY = 'lrtj-dashboard-theme';
 const EXCLUDES = 'tanpa KLG & QR';
 
@@ -36,9 +36,9 @@ const useTheme = () => {
 const Dashboard = () => {
     const { isDark, toggle } = useTheme();
 
-    const today = useTrafficData({ range: 'today', refreshInterval: REFRESH_MS });
-    const month = useTrafficData({ range: 'month', refreshInterval: REFRESH_MS });
-    const prevMonth = useTrafficData({ range: 'previous-month', refreshInterval: REFRESH_MS });
+    const today = useTrafficData({ range: 'today', refreshInterval: TRAFFIC_REFRESH_MS });
+    const month = useTrafficData({ range: 'month', refreshInterval: TRAFFIC_REFRESH_MS });
+    const prevMonth = useTrafficData({ range: 'previous-month', refreshInterval: TRAFFIC_REFRESH_MS });
     const trend = useDailyTrend();
     const otp = usePerformanceData('OTP');
     const spm = usePerformanceData('SPM');

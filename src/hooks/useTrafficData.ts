@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import { requestTrafficData, requestTrafficTotal, type TrafficRow } from '@/lib/traffic';
-import { DAY_MS, HOUR_MS, formatDate } from '@/lib/date';
+import { TRAFFIC_REFRESH_MS, requestTrafficData, requestTrafficTotal, type TrafficRow } from '@/lib/traffic';
+import { DAY_MS, formatDate } from '@/lib/date';
 import { deriveStatus } from '@/lib/dataStatus';
 import { readCache, writeCache } from '@/lib/storage';
 import { useLocalDayKey } from './useLocalDayKey';
@@ -21,7 +21,7 @@ export interface TodaySnapshot {
     hourlyYesterday: number[];
 }
 
-const TODAY_CACHE_TTL = 2 * 60 * 1000;
+const TODAY_CACHE_TTL = TRAFFIC_REFRESH_MS;
 const todayKey = (date: Date) => `traffic-data-today-v2-${formatDate(date)}`;
 const monthKey = (start: Date) => `traffic-data-${formatDate(start).substring(0, 7)}`;
 
@@ -64,9 +64,9 @@ const EMPTY_TODAY: TodaySnapshot = {
 
 /**
  * Data penumpang untuk satu rentang. Hasil disimpan di localStorage agar reload tidak
- * langsung memukul API; total bulan berjalan di-cache 1 jam, bulan lalu permanen.
+ * langsung memukul API; hari ini/bulan berjalan di-cache 10 menit, bulan lalu permanen.
  */
-export const useTrafficData = ({ range, refreshInterval }: { range: TrafficRange; refreshInterval?: number }) => {
+export const useTrafficData = ({ range, refreshInterval = TRAFFIC_REFRESH_MS }: { range: TrafficRange; refreshInterval?: number }) => {
     const dayKey = useLocalDayKey();
     // eslint-disable-next-line react-hooks/exhaustive-deps
     const [startDate, endDate] = useMemo(() => rangeDates(range), [range, dayKey]);
@@ -92,11 +92,22 @@ export const useTrafficData = ({ range, refreshInterval }: { range: TrafficRange
 
     useEffect(() => {
         let isMounted = true;
+        let pending = false;
 
-        const fetchData = async () => {
-            if (range !== 'today') {
+        const loadData = async () => {
+            if (range === 'today') {
+                const cached = readCache<{ data: TodaySnapshot; timestamp: number }>(todayKey(startDate));
+                if (cached && Date.now() - cached.timestamp < TODAY_CACHE_TTL) {
+                    setToday(cached.data);
+                    setTotal(cached.data.totalTransactions);
+                    setLastUpdated(cached.timestamp);
+                    setError(null);
+                    setIsLoading(false);
+                    return;
+                }
+            } else {
                 const cached = readCache<{ total: number; timestamp: number }>(monthKey(startDate));
-                const ttl = range === 'month' ? HOUR_MS : Infinity;
+                const ttl = range === 'month' ? TRAFFIC_REFRESH_MS : Infinity;
                 if (cached && Date.now() - cached.timestamp < ttl) {
                     setTotal(cached.total);
                     setLastUpdated(cached.timestamp);
@@ -139,7 +150,7 @@ export const useTrafficData = ({ range, refreshInterval }: { range: TrafficRange
                     };
                     setToday(snapshot);
                     setTotal(snapshot.totalTransactions);
-                    writeCache(todayKey(new Date()), { data: snapshot, timestamp });
+                    writeCache(todayKey(startDate), { data: snapshot, timestamp });
                 } else {
                     // Bulan hanya butuh total: tidak menarik ratusan ribu baris transaksi.
                     const monthTotal = await requestTrafficTotal(start, end);
@@ -157,7 +168,13 @@ export const useTrafficData = ({ range, refreshInterval }: { range: TrafficRange
             }
         };
 
-        fetchData();
+        const fetchData = async () => {
+            if (!isMounted || pending) return;
+            pending = true;
+            try { await loadData(); } finally { pending = false; }
+        };
+
+        void fetchData();
         const intervalId = refreshInterval ? setInterval(fetchData, refreshInterval) : undefined;
         return () => { isMounted = false; clearInterval(intervalId); };
     }, [startDate, endDate, range, refreshInterval]);

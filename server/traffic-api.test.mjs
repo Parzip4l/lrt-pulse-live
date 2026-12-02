@@ -47,16 +47,23 @@ test('credentials/token stay upstream and only dashboard row fields reach browse
   assert.equal(calls[1].body.status_trx, 'S');
 });
 
-test('concurrent requests share login and expired token is retried once', async (t) => {
+test('concurrent requests share login and renew an expired token after the login interval', async (t) => {
   let logins = 0;
+  let clock = Date.parse('2026-11-19T05:00:00Z');
+  let expired = false;
   const request = await setup(t, async (url, options) => {
     if (url.endsWith('/login/doLogin')) {
       logins++;
       return json({ sts: 'S', data: { token: `token-${logins}` } });
     }
-    if (options.headers.Authorization === 'Bearer token-1') return json({ msg: 'Token expired' });
+    if (expired && options.headers.Authorization === 'Bearer token-1') return json({ msg: 'Token expired' });
     return json({ code: 0, data: { rows: [], total: 0 } });
-  });
+  }, env, { now: () => clock });
+  const initial = await Promise.all([request(), request(), request()]);
+  assert.ok(initial.every((r) => r.status === 200));
+  assert.equal(logins, 1);
+  expired = true;
+  clock += 10 * 60_000;
   const responses = await Promise.all([request(), request(), request()]);
   assert.ok(responses.every((r) => r.status === 200));
   assert.equal(logins, 2);
@@ -96,14 +103,16 @@ test('old login paths, invalid requests, and absent configuration never contact 
   assert.equal(calls, 0);
 });
 
-test('repeated upstream unauthorized responses stop after one retry', async (t) => {
+test('a freshly issued token that is rejected does not trigger a second login within ten minutes', async (t) => {
   let calls = 0;
   const request = await setup(t, async (url) => {
     calls++;
     return url.endsWith('/login/doLogin') ? json({ code: 0, token: 'token' }) : json({}, 401);
   });
   assert.equal((await request()).status, 502);
-  assert.equal(calls, 4);
+  assert.equal(calls, 2);
+  assert.equal((await request()).status, 502);
+  assert.equal(calls, 2);
 });
 
 test('total mode sums one-row per-day upstream totals for multi-day ranges', async (t) => {
@@ -154,10 +163,10 @@ test('identical requests are served from cache until the TTL expires', async (t)
   const today = '/api/traffic-data?start_date=2026-11-26&end_date=2026-11-26&mode=total';
   await Promise.all([request(today), request(today), request(today)]);
   assert.equal(calls, 1, 'concurrent identical requests share one upstream call');
-  clock += 30_000;
+  clock += 10 * 60_000 - 1;
   await request(today);
-  assert.equal(calls, 1, 'today total is cached for 60 seconds');
-  clock += 31_000;
+  assert.equal(calls, 1, 'today total is cached for ten minutes');
+  clock += 1;
   await request(today);
   assert.equal(calls, 2);
   const past = '/api/traffic-data?start_date=2026-10-01&end_date=2026-10-31&mode=total';
@@ -168,17 +177,28 @@ test('identical requests are served from cache until the TTL expires', async (t)
   assert.equal(calls, 33, 'past days are cached for hours');
 });
 
-test('failed upstream calls are not cached and logs never contain secrets', async (t) => {
+test('failed upstream calls wait ten minutes before retrying and logs never contain secrets', async (t) => {
   const lines = [];
   let fail = true;
+  let clock = Date.parse('2026-11-19T05:00:00Z');
+  let failedCalls = 0;
   const request = await setup(t, async (url) => {
     if (url.endsWith('/login/doLogin')) return json({ code: 0, data: { token: 'secret-token' } });
-    if (fail) throw new DOMException(`${env.LRT_API_BASE_URL} ${env.LRT_API_PASSWORD}`, 'TimeoutError');
+    if (fail) {
+      failedCalls++;
+      throw new DOMException(`${env.LRT_API_BASE_URL} ${env.LRT_API_PASSWORD}`, 'TimeoutError');
+    }
     return json({ sts: 'S', data: { total: '7', rows: [] } });
-  }, env, { log: (line) => lines.push(line) });
+  }, env, { log: (line) => lines.push(line), now: () => clock });
   const path = '/api/traffic-data?start_date=2026-10-01&end_date=2026-10-31&mode=total';
   assert.equal((await request(path)).status, 504);
+  assert.ok(failedCalls <= 4, 'stop scheduling more days after a failure');
+  const attempts = failedCalls;
   fail = false;
+  clock += 10 * 60_000 - 1;
+  assert.equal((await request(path)).status, 504);
+  assert.equal(failedCalls, attempts);
+  clock += 1;
   assert.equal((await request(path)).status, 200);
   assert.ok(lines.some((l) => l.includes('TimeoutError')));
   assert.ok(lines.some((l) => l.includes('2026-10-01..2026-10-01') && l.includes(' 200 ')));
@@ -186,6 +206,57 @@ test('failed upstream calls are not cached and logs never contain secrets', asyn
   for (const secret of [env.LRT_API_BASE_URL, env.LRT_API_PASSWORD, env.LRT_API_USERNAME, env.LRT_API_RQID, 'secret-token']) {
     assert.ok(!lines.join('\n').includes(secret), `log leaked ${secret}`);
   }
+});
+
+test('rows and totals are shared by screens for ten minutes while a valid login is reused', async (t) => {
+  let clock = Date.parse('2026-11-19T05:00:00Z');
+  let logins = 0;
+  let transactions = 0;
+  const request = await setup(t, async (url) => {
+    if (url.endsWith('/login/doLogin')) {
+      logins++;
+      return json({ code: 0, token: 'token' });
+    }
+    transactions++;
+    return json({ code: 0, data: { total: transactions, rows: [] } });
+  }, env, { now: () => clock });
+  const screens = () => Promise.all(Array.from({ length: 20 }, (_, i) => request(`${query}&mode=${i % 2 ? 'total' : 'rows'}`)));
+  assert.ok((await screens()).every((r) => r.status === 200));
+  assert.equal(transactions, 2);
+  clock += 10 * 60_000 - 1;
+  await screens();
+  assert.equal(transactions, 2, 'reloads and other screens do not bypass the shared cache');
+  clock += 1;
+  assert.ok((await screens()).every((r) => r.status === 200));
+  assert.equal(transactions, 4);
+  assert.equal(logins, 1, 'a valid token is retained even after ten minutes');
+});
+
+test('failed login is throttled across different dates and modes, then recovers after ten minutes', async (t) => {
+  let clock = Date.parse('2026-11-19T05:00:00Z');
+  let logins = 0;
+  let transactions = 0;
+  let fail = true;
+  const request = await setup(t, async (url) => {
+    if (url.endsWith('/login/doLogin')) {
+      logins++;
+      return fail ? json({ code: 116, message: 'IP address not registered' }) : json({ code: 0, token: 'token' });
+    }
+    transactions++;
+    return json({ code: 0, data: { total: 1, rows: [] } });
+  }, env, { now: () => clock });
+  const paths = [query, `${query}&mode=total`, '/api/traffic-data?start_date=2026-11-01&end_date=2026-11-19&mode=total'];
+  assert.ok((await Promise.all(paths.map((path) => request(path)))).every((r) => r.status === 502));
+  assert.equal(logins, 1);
+  assert.equal(transactions, 0);
+  fail = false;
+  clock += 10 * 60_000 - 1;
+  assert.equal((await request('/api/traffic-data?start_date=2026-11-18&end_date=2026-11-18')).status, 502);
+  assert.equal(logins, 1, 'a new date cannot bypass the login cooldown');
+  clock += 1;
+  assert.equal((await request()).status, 200);
+  assert.equal(logins, 2);
+  assert.equal(transactions, 1);
 });
 
 test('mode and per-mode range limits are validated', async (t) => {

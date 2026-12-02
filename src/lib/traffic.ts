@@ -1,3 +1,6 @@
+/** Data tiket diperbarui maksimal setiap 10 menit. */
+export const TRAFFIC_REFRESH_MS = 10 * 60_000;
+
 export interface TrafficRow {
   station_code_var: string;
   gate_out_on_dtm: string;
